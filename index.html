@@ -4,7 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Solar Smart Irrigation Dashboard</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -83,7 +85,7 @@
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
       gap: 16px;
-      margin-bottom: 22px;
+      margin-bottom: 20px;
     }
     .card {
       background: var(--card);
@@ -117,6 +119,74 @@
     }
     .badge-on { background: rgba(16, 185, 129, 0.2); color: var(--green); border: 1px solid var(--green); }
     .badge-off { background: rgba(148, 163, 184, 0.15); color: var(--muted); border: 1px solid var(--border); }
+
+    /* Timeline Navigation Toolbar */
+    .timeline-bar {
+      margin-bottom: 20px;
+      padding: 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .timeline-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-nav {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn-nav:hover { border-color: var(--accent); color: var(--accent); }
+    .btn-nav.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .date-select {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .date-select:focus { outline: none; border-color: var(--accent); }
+    .scrubber-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .scrubber-slider {
+      flex: 1;
+      min-width: 180px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .range-info {
+      font-size: 0.8rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
     .chart-grid {
       display: grid;
       grid-template-columns: 1fr;
@@ -132,12 +202,20 @@
     }
     .chart-header {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       margin-bottom: 12px;
     }
     .chart-header h2 { font-size: 1.05rem; font-weight: 600; }
-    .chart-wrap { position: relative; height: 290px; width: 100%; }
+    .chart-wrap {
+      position: relative;
+      height: 290px;
+      width: 100%;
+      cursor: grab;
+    }
+    .chart-wrap:active { cursor: grabbing; }
   </style>
 </head>
 <body>
@@ -189,12 +267,37 @@
       </div>
     </section>
 
+    <!-- Synchronized Timeline Scroller & Quick Jump Controls -->
+    <section class="card timeline-bar">
+      <div class="timeline-top">
+        <div class="btn-group">
+          <button class="btn-nav active" id="btnLive" onclick="jumpToPreset('live')">🔴 Live (Latest)</button>
+          <button class="btn-nav" id="btnBefore" onclick="jumpToPreset('before')">Before PCB (Nov 29–Dec 7)</button>
+          <button class="btn-nav" id="btnAfter" onclick="jumpToPreset('after')">After PCB (Dec 9–12)</button>
+          <button class="btn-nav" id="btnAll" onclick="jumpToPreset('all')">All History</button>
+          <select class="date-select" id="daySelect" onchange="jumpToDate(this.value)">
+            <option value="">📅 Jump to Day...</option>
+          </select>
+        </div>
+        <div class="btn-group">
+          <button class="btn-nav" onclick="zoomWindow(0.5)" title="Zoom In">➕ Zoom In</button>
+          <button class="btn-nav" onclick="zoomWindow(2.0)" title="Zoom Out">➖ Zoom Out</button>
+        </div>
+      </div>
+
+      <div class="scrubber-row">
+        <span style="font-size: 0.8rem; color: var(--muted);">Timeline Scroll:</span>
+        <input type="range" id="timelineSlider" class="scrubber-slider" min="0" max="0" value="0" />
+        <span class="range-info" id="rangeInfo">Loading history...</span>
+      </div>
+    </section>
+
     <!-- Featured Chart: Soil Moisture & Pump ON vs Time -->
     <section class="chart-grid">
       <div class="card">
         <div class="chart-header">
           <h2>💧 Soil Moisture (%) &amp; Pump ON vs. Time</h2>
-          <span style="font-size: 0.8rem; color: var(--muted);">Shaded blue = Pump ON</span>
+          <span style="font-size: 0.8rem; color: var(--muted);">Drag to scroll &bull; Wheel/pinch to zoom &bull; Shaded blue = Pump ON</span>
         </div>
         <div class="chart-wrap">
           <canvas id="moisturePumpChart"></canvas>
@@ -226,10 +329,66 @@
 
   <script>
     const FIREBASE_BASE = "https://solar-irrigation-system-f95ea-default-rtdb.asia-southeast1.firebasedatabase.app";
-    const HISTORY_LIMIT = 100; // Displays latest 100 points on live charts
+    const DEFAULT_LIVE_WINDOW = 80; // Points shown by default in Live view
 
     Chart.defaults.color = "#94a3b8";
     Chart.defaults.borderColor = "rgba(51, 65, 85, 0.6)";
+
+    // Shared Timeline State
+    let historyMap = {};
+    let sortedEntries = [];
+    let fullTimestamps = [];
+    let totalPoints = 0;
+    let viewMin = 0;
+    let viewMax = 0;
+    let currentWindowSize = DEFAULT_LIVE_WINDOW;
+    let isFollowingLive = true;
+    let isSyncing = false;
+    let activePreset = "live";
+
+    // Reboot-proof cumulative energy tracker
+    let latestEnergyOffset = 0;
+    let lastRawHistoryEnergy = 0;
+    let lastDisplayedEnergy = 0;
+
+    function formatAxisLabel(item) {
+      if (item.full_ts && item.full_ts.length >= 16) {
+        const mm = item.full_ts.slice(5, 7);
+        const dd = item.full_ts.slice(8, 10);
+        const hm = item.full_ts.slice(11, 16);
+        return `${dd}/${mm} ${hm}`;
+      }
+      return item.time || "";
+    }
+
+    function makeZoomPluginConfig() {
+      return {
+        pan: {
+          enabled: true,
+          mode: "x",
+          onPanComplete: ({ chart }) => {
+            if (isSyncing) return;
+            const scale = chart.scales.x;
+            setActivePreset(null);
+            applyRangeToAll(scale.min, scale.max, chart);
+          }
+        },
+        zoom: {
+          wheel: { enabled: true },
+          pinch: { enabled: true },
+          mode: "x",
+          onZoomComplete: ({ chart }) => {
+            if (isSyncing) return;
+            const scale = chart.scales.x;
+            setActivePreset(null);
+            applyRangeToAll(scale.min, scale.max, chart);
+          }
+        },
+        limits: {
+          x: { min: 0, max: "original", minRange: 12 }
+        }
+      };
+    }
 
     // 1. Soil Moisture (%) & Pump ON vs Time Chart
     const moisturePumpChart = new Chart(document.getElementById("moisturePumpChart").getContext("2d"), {
@@ -242,9 +401,10 @@
             data: [],
             borderColor: "#10b981",
             backgroundColor: "rgba(16, 185, 129, 0.12)",
-            borderWidth: 2.5,
-            pointRadius: 2.5,
-            tension: 0.35,
+            borderWidth: 2,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            tension: 0.25,
             fill: false,
             yAxisID: "y",
             order: 1
@@ -266,11 +426,16 @@
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        animation: { duration: 250 },
+        animation: false,
         interaction: { mode: "index", intersect: false },
         plugins: {
+          zoom: makeZoomPluginConfig(),
           tooltip: {
             callbacks: {
+              title: (items) => {
+                const idx = items[0]?.dataIndex;
+                return fullTimestamps[idx] || items[0]?.label || "";
+              },
               label: (ctx) => ctx.dataset.yAxisID === "y1"
                 ? "Pump State: " + (ctx.parsed.y >= 1 ? "ON (Active)" : "OFF")
                 : "Soil Moisture: " + ctx.parsed.y + "%"
@@ -278,7 +443,7 @@
           }
         },
         scales: {
-          x: { ticks: { maxTicksLimit: 10 } },
+          x: { ticks: { maxTicksLimit: 10, maxRotation: 0 } },
           y: {
             type: "linear",
             position: "left",
@@ -311,8 +476,9 @@
             borderColor: "#f59e0b",
             backgroundColor: "rgba(245, 158, 11, 0.15)",
             borderWidth: 2,
-            pointRadius: 2,
-            tension: 0.35,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            tension: 0.25,
             fill: true,
             yAxisID: "y"
           },
@@ -321,8 +487,9 @@
             data: [],
             borderColor: "#38bdf8",
             borderWidth: 2,
-            pointRadius: 2,
-            tension: 0.35,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            tension: 0.25,
             fill: false,
             yAxisID: "y1"
           }
@@ -331,12 +498,23 @@
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        animation: { duration: 250 },
+        animation: false,
         interaction: { mode: "index", intersect: false },
+        plugins: {
+          zoom: makeZoomPluginConfig(),
+          tooltip: {
+            callbacks: {
+              title: (items) => {
+                const idx = items[0]?.dataIndex;
+                return fullTimestamps[idx] || items[0]?.label || "";
+              }
+            }
+          }
+        },
         scales: {
-          x: { ticks: { maxTicksLimit: 8 } },
+          x: { ticks: { maxTicksLimit: 7, maxRotation: 0 } },
           y: { type: "linear", position: "left", min: 0, title: { display: true, text: "Solar (W)", color: "#f59e0b" } },
-          y1: { type: "linear", position: "right", min: 3.0, max: 4.3, grid: { drawOnChartArea: false }, title: { display: true, text: "Battery (V)", color: "#38bdf8" } }
+          y1: { type: "linear", position: "right", min: 3.0, max: 4.35, grid: { drawOnChartArea: false }, title: { display: true, text: "Battery (V)", color: "#38bdf8" } }
         }
       }
     });
@@ -353,8 +531,9 @@
             borderColor: "#a78bfa",
             backgroundColor: "rgba(167, 139, 250, 0.18)",
             borderWidth: 2,
-            pointRadius: 2,
-            tension: 0.25,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            tension: 0.15,
             fill: true
           }
         ]
@@ -362,13 +541,165 @@
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        animation: { duration: 250 },
+        animation: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          zoom: makeZoomPluginConfig(),
+          tooltip: {
+            callbacks: {
+              title: (items) => {
+                const idx = items[0]?.dataIndex;
+                return fullTimestamps[idx] || items[0]?.label || "";
+              }
+            }
+          }
+        },
         scales: {
-          x: { ticks: { maxTicksLimit: 8 } },
+          x: { ticks: { maxTicksLimit: 7, maxRotation: 0 } },
           y: { min: 0, title: { display: true, text: "Energy (Wh)", color: "#a78bfa" } }
         }
       }
     });
+
+    const allCharts = [moisturePumpChart, powerBattChart, energyChart];
+
+    function setActivePreset(preset) {
+      activePreset = preset;
+      const map = { live: "btnLive", before: "btnBefore", after: "btnAfter", all: "btnAll" };
+      Object.entries(map).forEach(([k, id]) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle("active", k === preset);
+      });
+    }
+
+    function updateScrubberUI(minIdx, maxIdx) {
+      const slider = document.getElementById("timelineSlider");
+      const info = document.getElementById("rangeInfo");
+      if (totalPoints === 0) {
+        info.textContent = "No history data";
+        return;
+      }
+      const winSize = Math.max(1, maxIdx - minIdx + 1);
+      slider.max = Math.max(0, totalPoints - winSize);
+      slider.value = Math.min(minIdx, Number(slider.max));
+
+      const startLbl = moisturePumpChart.data.labels[minIdx] || "";
+      const endLbl = moisturePumpChart.data.labels[maxIdx] || "";
+      info.textContent = `${startLbl} → ${endLbl} (${winSize} of ${totalPoints} pts)`;
+    }
+
+    function applyRangeToAll(minIdx, maxIdx, skipZoomSource = null) {
+      if (totalPoints === 0) return;
+      isSyncing = true;
+
+      let cMin = Math.max(0, Math.min(Math.round(minIdx), totalPoints - 1));
+      let cMax = Math.max(cMin, Math.min(Math.round(maxIdx), totalPoints - 1));
+      if (totalPoints > 1 && cMax === cMin) {
+        cMax = Math.min(totalPoints - 1, cMin + 1);
+      }
+
+      viewMin = cMin;
+      viewMax = cMax;
+      currentWindowSize = cMax - cMin + 1;
+      isFollowingLive = (cMax >= totalPoints - 2) && (activePreset === "live" || currentWindowSize <= DEFAULT_LIVE_WINDOW + 10);
+
+      const dotRadius = currentWindowSize <= 110 ? 2 : 0;
+
+      allCharts.forEach((ch) => {
+        ch.data.datasets.forEach((ds, idx) => {
+          if (ch === moisturePumpChart && idx === 1) ds.pointRadius = 0;
+          else ds.pointRadius = dotRadius;
+        });
+
+        if (ch !== skipZoomSource && typeof ch.zoomScale === "function") {
+          ch.zoomScale("x", { min: cMin, max: cMax }, "none");
+        } else {
+          ch.options.scales.x.min = cMin;
+          ch.options.scales.x.max = cMax;
+          ch.update("none");
+        }
+      });
+
+      updateScrubberUI(cMin, cMax);
+      isSyncing = false;
+    }
+
+    // Timeline Scrubber Drag Handler
+    document.getElementById("timelineSlider").addEventListener("input", (e) => {
+      if (totalPoints === 0) return;
+      const start = Number(e.target.value);
+      const end = Math.min(totalPoints - 1, start + currentWindowSize - 1);
+      setActivePreset(end >= totalPoints - 1 && currentWindowSize <= DEFAULT_LIVE_WINDOW + 5 ? "live" : null);
+      document.getElementById("daySelect").value = "";
+      applyRangeToAll(start, end);
+    });
+
+    function zoomWindow(factor) {
+      if (totalPoints <= 1) return;
+      const center = Math.round((viewMin + viewMax) / 2);
+      const newSize = Math.max(15, Math.min(totalPoints, Math.round(currentWindowSize * factor)));
+      let newMin = Math.max(0, center - Math.floor(newSize / 2));
+      let newMax = newMin + newSize - 1;
+      if (newMax >= totalPoints) {
+        newMax = totalPoints - 1;
+        newMin = Math.max(0, newMax - newSize + 1);
+      }
+      setActivePreset(null);
+      document.getElementById("daySelect").value = "";
+      applyRangeToAll(newMin, newMax);
+    }
+
+    function jumpToPreset(preset) {
+      if (totalPoints === 0) return;
+      document.getElementById("daySelect").value = "";
+      setActivePreset(preset);
+
+      if (preset === "live") {
+        const start = Math.max(0, totalPoints - DEFAULT_LIVE_WINDOW);
+        applyRangeToAll(start, totalPoints - 1);
+      } else if (preset === "all") {
+        applyRangeToAll(0, totalPoints - 1);
+      } else if (preset === "before") {
+        const start = fullTimestamps.findIndex(ts => ts >= "2026-11-29");
+        let end = -1;
+        for (let i = fullTimestamps.length - 1; i >= 0; i--) {
+          if (fullTimestamps[i] <= "2026-12-07 23:59:59") { end = i; break; }
+        }
+        if (start !== -1 && end !== -1 && end >= start) applyRangeToAll(start, end);
+        else applyRangeToAll(0, totalPoints - 1);
+      } else if (preset === "after") {
+        const start = fullTimestamps.findIndex(ts => ts >= "2026-12-09");
+        if (start !== -1) applyRangeToAll(start, totalPoints - 1);
+        else applyRangeToAll(0, totalPoints - 1);
+      }
+    }
+
+    function jumpToDate(dateStr) {
+      if (!dateStr || totalPoints === 0) return;
+      const start = fullTimestamps.findIndex(ts => ts.startsWith(dateStr));
+      let end = -1;
+      for (let i = fullTimestamps.length - 1; i >= 0; i--) {
+        if (fullTimestamps[i].startsWith(dateStr)) { end = i; break; }
+      }
+      if (start !== -1 && end !== -1) {
+        setActivePreset(null);
+        applyRangeToAll(start, end);
+      }
+    }
+
+    function populateDateDropdown() {
+      const sel = document.getElementById("daySelect");
+      const currentVal = sel.value;
+      const dates = [...new Set(fullTimestamps.map(ts => ts.slice(0, 10)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))];
+      sel.innerHTML = '<option value="">📅 Jump to Day...</option>';
+      dates.forEach((d) => {
+        const opt = document.createElement("option");
+        opt.value = d;
+        opt.textContent = d;
+        sel.appendChild(opt);
+      });
+      if (dates.includes(currentVal)) sel.value = currentVal;
+    }
 
     // Live UI & Heartbeat State
     let latestTelemetry = {};
@@ -390,7 +721,13 @@
       document.getElementById("soilMoisture").textContent = `${data.soil_moisture ?? "--"} %`;
       document.getElementById("pumpPower").textContent = `${Number(data.pump_power_w || 0).toFixed(2)} W`;
       document.getElementById("pumpCurrent").textContent = `${Number(data.pump_current_ma || 0).toFixed(0)} mA`;
-      document.getElementById("energyWh").textContent = `${Number(data.energy_consumption_wh || 0).toFixed(4)} Wh`;
+
+      // Keep KPI Energy synced with reboot-proof cumulative total
+      const rawTelemWh = Number(data.energy_consumption_wh || 0);
+      const displayWh = (rawTelemWh + 0.0005 < lastRawHistoryEnergy)
+        ? (lastDisplayedEnergy + rawTelemWh)
+        : Math.max(lastDisplayedEnergy, latestEnergyOffset + rawTelemWh);
+      document.getElementById("energyWh").textContent = `${displayWh.toFixed(4)} Wh`;
 
       const badge = document.getElementById("pumpBadge");
       const isOn = String(data.pump_state).toUpperCase() === "ON";
@@ -398,21 +735,59 @@
       badge.className = "badge " + (isOn ? "badge-on" : "badge-off");
     }
 
-    function renderHistoryCharts(entries) {
-      const labels = entries.map(item => item.time || "");
+    function renderHistoryCharts(isInitialLoad = false) {
+      const sortedKeys = Object.keys(historyMap).sort();
+      sortedEntries = sortedKeys.map(k => historyMap[k]).filter(Boolean);
+      totalPoints = sortedEntries.length;
+      if (totalPoints === 0) return;
+
+      fullTimestamps = sortedEntries.map((item, i) => item.full_ts || sortedKeys[i].replace("_", " "));
+      const labels = sortedEntries.map(formatAxisLabel);
+
+      // Build monotonic (reboot-proof) cumulative pump energy curve
+      let offset = 0;
+      let prevRaw = 0;
+      const monotonicEnergy = sortedEntries.map((item, idx) => {
+        const raw = Number(item.energy_wh ?? 0);
+        if (idx > 0 && raw + 0.0005 < prevRaw) {
+          offset += prevRaw;
+        }
+        prevRaw = raw;
+        return Number((raw + offset).toFixed(4));
+      });
+      latestEnergyOffset = offset;
+      lastRawHistoryEnergy = prevRaw;
+      lastDisplayedEnergy = monotonicEnergy[monotonicEnergy.length - 1] || 0;
+
       moisturePumpChart.data.labels = labels;
-      moisturePumpChart.data.datasets[0].data = entries.map(item => Number(item.soil_moisture ?? 0));
-      moisturePumpChart.data.datasets[1].data = entries.map(item => (String(item.pump_state).toUpperCase() === "ON" ? 1 : 0));
-      moisturePumpChart.update("none");
+      moisturePumpChart.data.datasets[0].data = sortedEntries.map(item => Number(item.soil_moisture ?? 0));
+      moisturePumpChart.data.datasets[1].data = sortedEntries.map(item => (String(item.pump_state).toUpperCase() === "ON" ? 1 : 0));
 
       powerBattChart.data.labels = labels;
-      powerBattChart.data.datasets[0].data = entries.map(item => Number(item.solar_power ?? 0));
-      powerBattChart.data.datasets[1].data = entries.map(item => Number(item.battery_voltage ?? 0));
-      powerBattChart.update("none");
+      powerBattChart.data.datasets[0].data = sortedEntries.map(item => Number(item.solar_power ?? 0));
+      powerBattChart.data.datasets[1].data = sortedEntries.map(item => Number(item.battery_voltage ?? 0));
 
       energyChart.data.labels = labels;
-      energyChart.data.datasets[0].data = entries.map(item => Number(item.energy_wh ?? 0));
-      energyChart.update("none");
+      energyChart.data.datasets[0].data = monotonicEnergy;
+
+      // Update zoom plugin max bounds to new dataset length
+      allCharts.forEach((ch) => {
+        if (ch.options.plugins.zoom) {
+          ch.options.plugins.zoom.limits.x.max = totalPoints - 1;
+        }
+      });
+
+      populateDateDropdown();
+
+      if (isInitialLoad || isFollowingLive) {
+        const winSize = isInitialLoad ? Math.min(DEFAULT_LIVE_WINDOW, totalPoints) : Math.min(currentWindowSize, totalPoints);
+        applyRangeToAll(Math.max(0, totalPoints - winSize), totalPoints - 1);
+      } else if (activePreset === "all") {
+        applyRangeToAll(0, totalPoints - 1);
+      } else {
+        // Keep the exact historical window the user is viewing without jumping
+        applyRangeToAll(viewMin, viewMax);
+      }
     }
 
     // Real-Time Stream 1: /telemetry.json
@@ -432,27 +807,50 @@
       }
     });
 
-    // Real-Time Stream 2: /history.json (Chronologically Sorted Rolling Window)
-    let historyMap = {};
-    const historyStream = new EventSource(`${FIREBASE_BASE}/history.json?orderBy="$key"&limitToLast=${HISTORY_LIMIT}`);
-    historyStream.addEventListener("put", (e) => {
-      const msg = JSON.parse(e.data);
-      if (!msg || !msg.data) return;
-      if (msg.path === "/") {
-        historyMap = msg.data;
-      } else {
-        const key = msg.path.replace("/", "");
-        historyMap[key] = msg.data;
-        const keys = Object.keys(historyMap).sort();
-        while (keys.length > HISTORY_LIMIT) {
-          delete historyMap[keys.shift()];
+    // Step 1: Load Complete Full History Once (All the Way Back to Start)
+    async function loadFullHistoryAndStartStream() {
+      try {
+        const res = await fetch(`${FIREBASE_BASE}/history.json`);
+        const raw = await res.json();
+        if (raw && typeof raw === "object") {
+          historyMap = raw;
+          renderHistoryCharts(true);
+        } else {
+          document.getElementById("rangeInfo").textContent = "Waiting for history points...";
         }
+      } catch (err) {
+        console.error("Failed to fetch full history:", err);
+        document.getElementById("rangeInfo").textContent = "Error loading archive — streaming live";
       }
-      const sortedEntries = Object.keys(historyMap).sort().map(k => historyMap[k]);
-      renderHistoryCharts(sortedEntries);
-    });
 
-   // Export Clean Firebase History Archive to CSV (No Push-ID Column)
+      // Step 2: Lightweight Live Stream for New Incoming Points (Handles BOTH put & patch)
+      const historyStream = new EventSource(`${FIREBASE_BASE}/history.json?orderBy="$key"&limitToLast=20`);
+
+      function mergeHistoryUpdate(path, data, isPatch) {
+        if (!data) return;
+        if (path === "/") {
+          Object.assign(historyMap, data);
+        } else {
+          const key = path.replace(/^\/+/, "");
+          historyMap[key] = isPatch ? { ...(historyMap[key] || {}), ...data } : data;
+        }
+        renderHistoryCharts(false);
+      }
+
+      historyStream.addEventListener("put", (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg && msg.data) mergeHistoryUpdate(msg.path, msg.data, false);
+      });
+
+      historyStream.addEventListener("patch", (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg && msg.data) mergeHistoryUpdate(msg.path, msg.data, true);
+      });
+    }
+
+    loadFullHistoryAndStartStream();
+
+    // Export Clean Firebase History Archive to CSV (Chronological, Monotonic Energy)
     async function downloadHistoryCSV() {
       const btn = document.getElementById("downloadCsvBtn");
       const originalText = btn.innerHTML;
@@ -460,7 +858,7 @@
       btn.innerHTML = "⏳ Exporting...";
 
       try {
-        const res = await fetch(`${FIREBASE_BASE}/history.json?orderBy="$key"`);
+        const res = await fetch(`${FIREBASE_BASE}/history.json`);
         const raw = await res.json();
         if (!raw) {
           alert("No history records found in Firebase yet.");
@@ -469,16 +867,22 @@
 
         const sortedKeys = Object.keys(raw).sort();
         const csvLines = ["Time,Solar_Power_W,Battery_V,Soil_Moisture_Pct,Pump_State,Energy_Wh"];
+        let offset = 0;
+        let prevRaw = 0;
 
-        for (const key of sortedKeys) {
-          const row = raw[key];
+        for (let i = 0; i < sortedKeys.length; i++) {
+          const row = raw[sortedKeys[i]];
           if (!row) continue;
+          const rawE = Number(row.energy_wh ?? 0);
+          if (i > 0 && rawE + 0.0005 < prevRaw) offset += prevRaw;
+          prevRaw = rawE;
+
           const time   = row.full_ts || row.time || "";
           const solarW = Number(row.solar_power ?? 0).toFixed(2);
           const battV  = Number(row.battery_voltage ?? 0).toFixed(2);
           const moist  = Number(row.soil_moisture ?? 0);
           const pump   = row.pump_state || "OFF";
-          const energy = Number(row.energy_wh ?? 0).toFixed(4);
+          const energy = (rawE + offset).toFixed(4);
           csvLines.push(`${time},${solarW},${battV},${moist},${pump},${energy}`);
         }
 
